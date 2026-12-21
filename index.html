@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>دروب — سفر بري أنيق</title>
+  <meta name="description" content="احجز رحلات الحافلات بين المدن بسهولة: اختر مقعدك واحصل على تذكرتك فوراً.">
+  <meta name="theme-color" content="#0f3d3e">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230f3d3e'/%3E%3Cpath d='M10 48 L28 16 L36 30 L42 22 L54 48Z' fill='%23e8a24a'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Reem+Kufi:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="nav" id="top">
+  <a class="brand" href="#top" aria-label="دروب">
+    <svg viewBox="0 0 64 64" width="34" height="34" aria-hidden="true"><rect width="64" height="64" rx="16" fill="currentColor"/><path d="M10 48 L28 16 L36 30 L42 22 L54 48Z" fill="#e8a24a"/></svg>
+    <span>دروب</span>
+  </a>
+  <nav>
+    <a href="#search-section">الرحلات</a>
+    <a href="#popular">الشركات</a>
+    <a href="#features">لماذا دروب</a>
+    <a href="#lookup" class="btn-ghost">حجزي</a>
+  </nav>
+</header>
+
+<section class="hero" id="search-section">
+  <svg class="hero-art" viewBox="0 0 1440 520" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+    <defs>
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#0f3d3e"/><stop offset=".6" stop-color="#1d5c58"/><stop offset="1" stop-color="#e8a24a"/>
+      </linearGradient>
+    </defs>
+    <rect width="1440" height="520" fill="url(#sky)"/>
+    <circle cx="1130" cy="330" r="74" fill="#f6d08a" opacity=".9"/>
+    <path d="M0 400 C200 330 380 360 560 390 C760 425 900 340 1100 360 C1260 376 1360 410 1440 390 V520 H0Z" fill="#c9843a" opacity=".55"/>
+    <path d="M0 440 C220 390 420 430 640 440 C860 450 1020 390 1220 410 C1330 420 1400 440 1440 436 V520 H0Z" fill="#a86a2c"/>
+    <path d="M0 490 C300 470 520 500 760 488 C1000 476 1200 500 1440 484 V520 H0Z" fill="#2a2a2a"/>
+    <path d="M0 506 H1440" stroke="#f6d08a" stroke-width="3" stroke-dasharray="46 34" opacity=".8"/>
+  </svg>
+
+  <div class="hero-inner">
+    <p class="eyebrow">الانطلاق من حمص · كراج الخليج</p>
+    <h1>طريقك إلى وجهتك،<br><em>بمقعد تختاره بنفسك</em></h1>
+
+    <form id="search" class="search" autocomplete="off">
+      <div class="field origin">
+        <span>من</span>
+        <div class="origin-box">حمص<small>كراج الخليج — محطة الانطلاق الدولي</small></div>
+      </div>
+      <label class="field">
+        <span>إلى</span>
+        <select id="to" required></select>
+      </label>
+      <label class="field">
+        <span>تاريخ السفر</span>
+        <input type="date" id="date" required>
+      </label>
+      <button class="btn-primary" type="submit">ابحث عن رحلة</button>
+    </form>
+    <p id="form-error" class="form-error" role="alert" hidden></p>
+  </div>
+</section>
+
+<main>
+  <section id="results" class="wrap" hidden>
+    <div class="results-head">
+      <div>
+        <h2 id="results-title"></h2>
+        <p id="results-sub" class="muted"></p>
+      </div>
+      <label class="sort">
+        <span>الترتيب</span>
+        <select id="sort">
+          <option value="time">الأبكر أولاً</option>
+          <option value="price">الأرخص أولاً</option>
+          <option value="seats">الأكثر توفراً</option>
+        </select>
+      </label>
+    </div>
+    <div id="days" class="days" role="tablist" aria-label="أيام السفر"></div>
+    <div id="trip-list" class="trip-list" aria-live="polite"></div>
+  </section>
+
+  <section id="popular" class="wrap">
+    <h2>الشركات الناقلة</h2>
+    <p class="muted">جميع الرحلات تنطلق من حمص — كراج الخليج (محطة الانطلاق الدولي). اضغط على وجهة لعرض رحلاتها.</p>
+    <div id="route-grid" class="route-grid"></div>
+  </section>
+
+  <section id="features" class="wrap">
+    <h2>لماذا دروب؟</h2>
+    <div class="features">
+      <article>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="8" y="10" width="32" height="26" rx="6"/><path d="M8 22h32M16 36v4M32 36v4"/><circle cx="16" cy="29" r="2"/><circle cx="32" cy="29" r="2"/></svg>
+        <h3>اختر مقعدك بنفسك</h3>
+        <p>خريطة مقاعد حقيقية لكل رحلة، ترى المتاح والمحجوز لحظياً.</p>
+      </article>
+      <article>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M10 14h28v20H10z"/><path d="M10 20h28M18 27h6"/></svg>
+        <h3>تذكرتك فوراً</h3>
+        <p>تصلك تذكرة برمز حجز بمجرد التأكيد، تحفظها أو تطبعها.</p>
+      </article>
+      <article>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="14"/><path d="M24 15v10l7 4"/></svg>
+        <h3>إلغاء مرن</h3>
+        <p>ألغِ حجزك حتى قبل الانطلاق بساعتين وتعود المقاعد للبيع فوراً.</p>
+      </article>
+      <article>
+        <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M14 32a8 8 0 0 1 1-16 10 10 0 0 1 19 3 6.5 6.5 0 0 1-1 13z"/></svg>
+        <h3>على السحابة</h3>
+        <p>بياناتك محفوظة في قاعدة بيانات سحابية آمنة ومتاحة من أي جهاز.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="lookup" class="wrap lookup">
+    <div>
+      <h2>أين حجزي؟</h2>
+      <p class="muted">أدخل رمز الحجز ورقم الهاتف الذي حجزت به لعرض تذكرتك أو إلغائها.</p>
+      <div id="saved" class="saved" hidden></div>
+    </div>
+    <form id="lookup-form" class="card-form" autocomplete="off">
+      <label class="field light"><span>رمز الحجز</span><input id="lk-code" placeholder="DR-XXXXXX" dir="ltr" required></label>
+      <label class="field light"><span>رقم الهاتف</span><input id="lk-phone" inputmode="tel" dir="ltr" placeholder="09xxxxxxxx" required></label>
+      <button class="btn-primary" type="submit">عرض الحجز</button>
+      <p id="lk-error" class="form-error dark" role="alert" hidden></p>
+    </form>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span class="brand small">دروب</span>
+    <span class="muted">© <span id="year"></span> دروب للسفر البري</span>
+  </div>
+</footer>
+
+<!-- نافذة اختيار المقاعد -->
+<dialog id="trip-dialog">
+  <form method="dialog" class="dlg-close"><button aria-label="إغلاق">✕</button></form>
+  <div class="dlg-body" id="trip-body"></div>
+</dialog>
+
+<!-- نافذة التذكرة -->
+<dialog id="ticket-dialog">
+  <form method="dialog" class="dlg-close"><button aria-label="إغلاق">✕</button></form>
+  <div class="dlg-body" id="ticket-body"></div>
+</dialog>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="app.js" type="module"></script>
+</body>
+</html>
