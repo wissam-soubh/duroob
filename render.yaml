@@ -1,0 +1,16 @@
+# نشر مجاني على Render (الخطة المجانية) + قاعدة بيانات Neon المجانية
+# ارفع المشروع إلى GitHub ثم اختر New → Blueprint
+# بعد الإنشاء: أضف المتغير DATABASE_URL يدوياً (رابط Neon) من Environment
+services:
+  - type: web
+    name: duroob
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=optional   # تخطي القاعدة المحلية المدمجة (PGlite) غير اللازمة على السحابة
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false          # تُدخَل يدوياً، لا تُكتب في الملف
+      - key: TZ_OFFSET_HOURS
+        value: "3"
