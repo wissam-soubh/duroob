@@ -4,6 +4,8 @@ const LOCALE = 'ar-SY';
 const CURRENCY = 'ل.س';
 const ORIGIN = 'حمص';
 const STATION = 'كراج الخليج — محطة الانطلاق الدولي';
+// رقم واتساب الذي تصله التذاكر (بصيغة دولية بلا + ولا مسافات)
+const WA_NUMBER = '963930027098';
 
 // ---------- أدوات ----------
 const esc = (s) =>
@@ -287,6 +289,25 @@ async function submitBooking(e) {
 }
 
 // ---------- التذكرة ----------
+// رسالة واتساب جاهزة تُرسل من هاتف الزبون إلى رقمك
+function waLink(b) {
+  const t = b.trip;
+  const text = [
+    'حجز جديد من دروب',
+    `رمز الحجز: ${b.code}`,
+    `الاسم: ${b.name}`,
+    `الهاتف: ${b.phone}`,
+    `الوجهة: ${b.city_name}`,
+    `الشركة: ${t.carrier_name}`,
+    `التاريخ: ${fmtDate(t.service_date + 'T00:00')}`,
+    `التواجد في الكراج: ${fmtTime(t.checkin_at)}`,
+    `الانطلاق: ${fmtTime(t.departs_at)}`,
+    `عدد المقاعد: ${b.qty}`,
+    `الإجمالي: ${money(b.total)}`,
+  ].join('\n');
+  return `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(text)}`;
+}
+
 function showTicket(b) {
   const t = b.trip;
   const cancelled = b.status === 'cancelled';
@@ -318,6 +339,7 @@ function showTicket(b) {
     </div>
     <div class="ticket-actions">
       <button class="btn-primary" id="t-print">طباعة / حفظ PDF</button>
+      <a class="btn-wa" target="_blank" rel="noopener" href="${waLink(b)}">أرسل التذكرة إلى دروب (واتساب)</a>
       ${cancelled ? '' : `<button class="btn-danger" id="t-cancel" data-code="${esc(b.code)}" data-phone="${esc(b.phone)}">إلغاء الحجز</button>`}
     </div>`;
   const dlg = $('#ticket-dialog');
