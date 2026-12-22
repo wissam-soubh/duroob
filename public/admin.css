@@ -1,0 +1,72 @@
+/* لوحة الإدارة — تعتمد على متغيرات style.css */
+.admin .wrap { padding-block: 1.5rem 4rem; }
+.admin h2 { font-size: 1.4rem; }
+.admin .nav nav { gap: 1rem; }
+.admin .brand small { font-family: var(--font); font-size: .8rem; font-weight: 500; }
+
+.tabs { display: flex; gap: .4rem; flex-wrap: wrap; margin-bottom: 1.2rem; }
+.tab { border: 1.5px solid var(--line); background: #fff; border-radius: 999px; padding: .4rem 1.2rem; font-weight: 600; }
+.tab:hover { border-color: var(--amber-d); }
+.tab.on { background: var(--teal); border-color: var(--teal); color: #fff; }
+
+.bar { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
+.bar .grow, .grow { flex: 1; }
+.bar select { padding: .45rem .8rem; border: 1.5px solid var(--line); border-radius: 12px; background: #fff; }
+.btn-sm { padding: .3rem .85rem; font-size: .85rem; border-radius: 10px; }
+.btn-primary.btn-sm { padding: .4rem 1rem; }
+
+.login { max-width: 420px; margin: 3rem auto; }
+.login h2 { margin-bottom: 1rem; }
+.login .card-form { gap: 1rem; }
+
+.day-h { font-family: var(--display); color: var(--teal); margin: 1.4rem 0 .5rem; font-size: 1.1rem; }
+.arow {
+  display: grid; grid-template-columns: 105px 1.5fr 1fr 110px auto; gap: .8rem; align-items: center;
+  background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: .7rem 1rem; margin-bottom: .5rem;
+}
+.arow.off { opacity: .55; background: #f1ece0; }
+.arow .when b { font-size: 1.15rem; color: var(--teal); display: block; line-height: 1.3; }
+.arow small, .acard small { display: block; color: var(--muted); font-size: .8rem; }
+.arow .what b { color: var(--ink); }
+.acts { display: flex; gap: .35rem; flex-wrap: wrap; justify-content: flex-end; }
+.badge.extra { background: #e3f0ec; color: #1d5c58; }
+.badge.cancelled { background: #f8e0db; color: var(--bad); }
+.badge.hidden { background: var(--sand-2); color: var(--muted); }
+
+.acard { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 1.1rem 1.3rem; margin-bottom: 1rem; display: grid; gap: .6rem; }
+.acard.off { background: #f1ece0; }
+.acard .ahead { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.acard h3 { font-size: 1.25rem; color: var(--teal); }
+.acard h4 { font-size: .95rem; color: var(--muted); font-family: var(--font); font-weight: 600; margin-top: .3rem; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; }
+.chips span { background: var(--sand); border: 1px solid var(--line); border-radius: 999px; padding: .05rem .8rem; font-size: .88rem; }
+.runrow { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; padding: .45rem .8rem; border-radius: 12px; background: var(--sand); border-inline-start: 3px solid var(--amber); }
+.runrow .grow { min-width: 220px; }
+.row-btns { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .2rem; }
+
+.aform { display: grid; gap: .9rem; }
+.aform .two { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; }
+.aform .error { background: #f8e0db; color: var(--bad); padding: .5rem .8rem; border-radius: 12px; }
+.check { display: flex; align-items: center; gap: .5rem; font-size: .95rem; }
+.check input { width: 18px; height: 18px; accent-color: var(--teal); }
+.checks { display: flex; flex-wrap: wrap; gap: .5rem .9rem; padding: .6rem .8rem; border: 1.5px solid var(--line); border-radius: 14px; background: #fff; }
+.checks .check { font-size: .92rem; }
+.hint { font-size: .82rem; color: var(--muted); }
+
+.ptable { width: 100%; border-collapse: collapse; font-size: .92rem; }
+.ptable th { text-align: start; color: var(--muted); font-weight: 500; font-size: .8rem; padding: .3rem .5rem; }
+.ptable td { padding: .55rem .5rem; border-top: 1px solid var(--line); vertical-align: top; }
+.ptable tr.x td { opacity: .5; text-decoration: line-through; }
+.ptable a { color: var(--teal); direction: ltr; unicode-bidi: embed; font-weight: 600; }
+.ptable .code { font-size: .9rem; letter-spacing: .05em; }
+
+.city-add { display: flex; gap: .6rem; margin-bottom: 1rem; flex-wrap: wrap; }
+.city-add input { flex: 1; min-width: 180px; padding: .6rem .9rem; border: 1.5px solid var(--line); border-radius: 12px; background: #fff; }
+.city-row { display: flex; align-items: center; gap: .6rem; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: .5rem 1rem; margin-bottom: .45rem; }
+
+@media (max-width: 860px) {
+  .arow { grid-template-columns: 1fr 1fr; }
+  .arow .what, .acts { grid-column: 1 / -1; }
+  .acts { justify-content: flex-start; }
+  .aform .two { grid-template-columns: 1fr; }
+}

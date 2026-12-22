@@ -37,7 +37,7 @@ function toast(msg) {
 }
 
 // ---------- الحالة ----------
-const state = { cities: [], carriers: [], trips: [], selected: new Set(), trip: null, searchCity: null };
+const state = { cities: [], carriers: [], trips: [], qty: 1, trip: null, searchCity: null };
 const store = {
   get: () => { try { return JSON.parse(localStorage.getItem('duroob.bookings') || '[]'); } catch { return []; } },
   add(code, phone) {
@@ -68,19 +68,28 @@ async function init() {
 function renderCarriers() {
   $('#route-grid').innerHTML = state.carriers
     .map((c) => {
-      const runs = c.runs.length
-        ? c.runs
-            .map(
-              (r) => `<div class="run"><b>${esc(r.label)}</b> · ${esc(r.days)}<br>
-                التواجد ${fmtClock(r.checkin)} · الانطلاق ${fmtClock(r.depart)}</div>`
-            )
-            .join('')
-        : '<div class="soon">المواعيد ستُضاف قريباً</div>';
+      const runs = c.runs
+        .map(
+          (r) => `<div class="run"><b>${esc(r.label)}</b> · ${esc(r.days)}<br>
+            التواجد ${fmtClock(r.checkin)} · الانطلاق ${fmtClock(r.depart)}${r.next_day ? ' (بعد منتصف الليل)' : ''}</div>`
+        )
+        .join('');
+      const extras = (c.extras || [])
+        .map(
+          (e) => `<div class="run extra"><b>${esc(e.label || 'رحلة استثنائية')}</b> · ${fmtDate(e.service_date + 'T00:00')}<br>
+            التواجد ${fmtTime(e.checkin_at)} · الانطلاق ${fmtTime(e.departs_at)}${e.departs_at.slice(0, 10) !== e.service_date ? ' (بعد منتصف الليل)' : ''}</div>`
+        )
+        .join('');
+      const empty = !runs && !extras ? '<div class="soon">لا توجد رحلات معلنة حالياً.</div>' : '';
+      const note = c.note ? `<div class="alert">${esc(c.note)}</div>` : '';
       return `
       <article class="carrier">
         <h3>${esc(c.name)}</h3>
         <div class="dest">${c.cities.map((ci) => `<button type="button" data-to="${ci.id}">${esc(ci.name)}</button>`).join('')}</div>
+        ${note}
         ${runs}
+        ${extras}
+        ${empty}
         <div class="cprice">${money(c.price)} جديدة <span class="muted">/ للمقعد</span></div>
       </article>`;
     })
@@ -156,7 +165,7 @@ function renderTrips() {
       return `
       <article class="trip">
         <div>
-          <span class="badge">${esc(t.carrier_name)}</span> <span class="muted">${esc(t.label || '')}</span>
+          <span class="badge">${esc(t.carrier_name)}</span> ${t.is_extra ? '<span class="badge extra">رحلة استثنائية</span>' : ''} <span class="muted">${esc(t.label && !(t.is_extra && t.label === 'رحلة استثنائية') ? t.label : '')}</span>
           <div class="times" style="margin-top:.4rem">
             <div><small>التواجد</small><b>${fmtTime(t.checkin_at)}</b></div>
             <div><small>الانطلاق${esc(dayNote(t, 'departs_at'))}</small><b>${fmtTime(t.departs_at)}</b></div>
@@ -168,43 +177,24 @@ function renderTrips() {
         </div>
         <div class="buy">
           <div class="price">${money(t.price)} <small>/ للمقعد</small></div>
-          <button class="btn-primary" data-trip="${t.id}" ${full ? 'disabled' : ''}>${full ? 'لا توجد مقاعد' : 'اختر المقعد'}</button>
+          <button class="btn-primary" data-trip="${t.id}" ${full ? 'disabled' : ''}>${full ? 'لا توجد مقاعد' : 'احجز الآن'}</button>
         </div>
       </article>`;
     })
     .join('');
 }
 
-// ---------- اختيار المقاعد والحجز ----------
+// ---------- الحجز (عدد المقاعد) ----------
 async function openTrip(id) {
   try {
     state.trip = await api(`/api/trips/${id}`);
   } catch (e) {
     return toast(e.message);
   }
-  state.selected = new Set();
+  state.qty = 1;
   renderTripDialog();
   const dlg = $('#trip-dialog');
   if (!dlg.open) dlg.showModal();
-}
-
-function seatMap(t) {
-  const perRow = 4; // ٢ + ٢
-  const rows = Math.ceil(t.seats_total / perRow);
-  const taken = new Set(t.taken);
-  let html = '';
-  for (let r = 0; r < rows; r++) {
-    let n = r * perRow;
-    const group = () =>
-      Array.from({ length: 2 }, () => {
-        n += 1;
-        if (n > t.seats_total) return '<span class="seat-gap"></span>';
-        const isTaken = taken.has(n);
-        return `<button type="button" class="seat" data-seat="${n}" aria-pressed="false" aria-label="مقعد ${n}${isTaken ? ' محجوز' : ''}" ${isTaken ? 'disabled' : ''}>${num(n)}</button>`;
-      }).join('');
-    html += `<div class="seat-row">${group()}<span class="aisle"></span>${group()}</div>`;
-  }
-  return html;
 }
 
 function renderTripDialog() {
@@ -216,42 +206,45 @@ function renderTripDialog() {
       <p>${fmtDate(t.service_date + 'T00:00')} · التواجد ${fmtTime(t.checkin_at)} · الانطلاق ${fmtTime(t.departs_at)}${esc(dayNote(t, 'departs_at'))}</p>
       <p>${STATION}</p>
     </div>
-    <div class="dlg-grid">
-      <div>
-        <div class="bus">
-          <div class="bus-front"><span>مقدمة الحافلة</span><span class="wheel" aria-hidden="true">◉</span></div>
-          <div class="rows" id="seat-rows">${seatMap(t)}</div>
+    <form class="panel" id="book-form" autocomplete="on" novalidate>
+      <label class="field"><span>الوجهة</span>
+        <select id="b-city" class="plain">${t.cities.map((c) => `<option value="${c.id}" ${c.id === pre ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+      </label>
+      <div class="field"><span>عدد المقاعد</span>
+        <div class="stepper">
+          <button type="button" class="step" data-step="-1" aria-label="أنقص عدد المقاعد">−</button>
+          <output id="qty" aria-live="polite">${num(state.qty)}</output>
+          <button type="button" class="step" data-step="1" aria-label="زِد عدد المقاعد">+</button>
         </div>
-        <div class="legend">
-          <span><i></i>متاح</span><span class="sel"><i></i>مختار</span><span class="tk"><i></i>محجوز</span>
-        </div>
+        <span class="hint">${t.seats_left > 0 ? `المتاح ${num(t.seats_left)} مقعد · حتى ٦ مقاعد في الحجز الواحد` : 'اكتملت هذه الرحلة'}</span>
       </div>
-      <form class="panel" id="book-form" autocomplete="on" novalidate>
-        <label class="field"><span>الوجهة</span>
-          <select id="b-city" class="plain">${t.cities.map((c) => `<option value="${c.id}" ${c.id === pre ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
-        </label>
-        <div class="summary">
-          <div class="row"><span>المقاعد</span><b id="sum-seats">—</b></div>
-          <div class="row"><span>سعر المقعد</span><span>${money(t.price)}</span></div>
-          <div class="row total"><span>الإجمالي</span><span id="sum-total">${money(0)}</span></div>
-        </div>
-        <label class="field"><span>الاسم الكامل</span><input id="b-name" name="name" required maxlength="60" autocomplete="name"></label>
-        <label class="field"><span>رقم الهاتف</span><input id="b-phone" name="tel" type="tel" inputmode="tel" dir="ltr" required placeholder="09xxxxxxxx" autocomplete="tel"></label>
-        <p class="error" id="b-error" role="alert" hidden></p>
-        <button class="btn-primary" id="b-submit" type="submit" disabled>اختر مقعداً للمتابعة</button>
-        <p class="alert">يرجى التواجد في الكراج في موعد التواجد المحدد قبل الانطلاق. الدفع عند الصعود إلى الحافلة.</p>
-      </form>
-    </div>`;
+      <div class="summary">
+        <div class="row"><span>عدد المقاعد</span><b id="sum-qty">${num(state.qty)}</b></div>
+        <div class="row"><span>سعر المقعد</span><span>${money(t.price)}</span></div>
+        <div class="row total"><span>الإجمالي</span><span id="sum-total">${money(t.price)}</span></div>
+      </div>
+      <label class="field"><span>الاسم الكامل</span><input id="b-name" name="name" required maxlength="60" autocomplete="name"></label>
+      <label class="field"><span>رقم الهاتف</span><input id="b-phone" name="tel" type="tel" inputmode="tel" dir="ltr" required placeholder="09xxxxxxxx" autocomplete="tel"></label>
+      <p class="error" id="b-error" role="alert" hidden></p>
+      <button class="btn-primary" id="b-submit" type="submit">تأكيد الحجز</button>
+      <p class="alert">يرجى التواجد في الكراج في موعد التواجد المحدد قبل الانطلاق. الدفع عند الصعود إلى الحافلة.</p>
+    </form>`;
+  updateSummary();
 }
 
 function updateSummary() {
   const t = state.trip;
-  const seats = [...state.selected].sort((a, b) => a - b);
-  $('#sum-seats').textContent = seats.length ? seats.map(num).join('، ') : '—';
-  $('#sum-total').textContent = money(t.price * seats.length);
+  const max = Math.min(6, t.seats_left);
+  state.qty = Math.max(1, Math.min(state.qty, Math.max(max, 1)));
+  $('#qty').textContent = num(state.qty);
+  $('.step[data-step="-1"]').disabled = state.qty <= 1;
+  $('.step[data-step="1"]').disabled = state.qty >= max;
+  const total = money(t.price * state.qty);
+  $('#sum-total').textContent = total;
+  $('#sum-qty').textContent = num(state.qty);
   const btn = $('#b-submit');
-  btn.disabled = !seats.length;
-  btn.textContent = seats.length ? `تأكيد الحجز · ${money(t.price * seats.length)}` : 'اختر مقعداً للمتابعة';
+  btn.disabled = max < 1;
+  btn.textContent = max < 1 ? 'اكتملت الرحلة' : `تأكيد الحجز · ${total}`;
 }
 
 async function submitBooking(e) {
@@ -265,7 +258,7 @@ async function submitBooking(e) {
     const b = await api('/api/bookings', {
       tripId: state.trip.id,
       cityId: Number($('#b-city').value),
-      seats: [...state.selected],
+      qty: state.qty,
       name: $('#b-name').value,
       phone: $('#b-phone').value,
     });
@@ -277,16 +270,14 @@ async function submitBooking(e) {
     if (!$('#results').hidden) search({ scroll: false }); // تحديث عدد المقاعد
   } catch (ex) {
     if (ex.status === 409) {
-      // أحدهم حجز مقعداً قبلك: نحدّث الخريطة ونحتفظ بما بقي من اختيارك
-      const keep = [...state.selected];
+      // حجز غيرك مقاعد قبلك: نحدّث العدد المتاح ونحتفظ بما كتبته
       const name = $('#b-name').value, phone = $('#b-phone').value, city = $('#b-city').value;
       state.trip = await api(`/api/trips/${state.trip.id}`).catch(() => state.trip);
       renderTripDialog();
       $('#b-name').value = name;
       $('#b-phone').value = phone;
       $('#b-city').value = city;
-      state.selected = new Set();
-      for (const s of keep) $(`.seat[data-seat="${s}"]:not(:disabled)`)?.click();
+      if (!$('#results').hidden) search({ scroll: false });
     } else {
       updateSummary();
     }
@@ -315,7 +306,7 @@ function showTicket(b) {
         <div><small>التواجد في الكراج</small><b>${fmtTime(t.checkin_at)}</b></div>
         <div><small>الانطلاق${esc(dayNote(t, 'departs_at'))}</small><b>${fmtTime(t.departs_at)}</b></div>
         <div><small>المسافر</small><b>${esc(b.name)}</b></div>
-        <div><small>المقاعد</small><b>${b.seats.length ? b.seats.map(num).join('، ') : '—'}</b></div>
+        <div><small>عدد المقاعد</small><b>${num(b.qty)}</b></div>
         <div><small>الإجمالي</small><b>${money(b.total)}</b></div>
         <div><small>الدفع</small><b>عند الصعود</b></div>
       </div>
@@ -362,13 +353,9 @@ async function lookup(code, phone) {
 // ---------- الأحداث ----------
 document.addEventListener('click', (e) => {
   const el = e.target;
-  const seat = el.closest('.seat');
-  if (seat && !seat.disabled) {
-    const n = Number(seat.dataset.seat);
-    if (state.selected.has(n)) state.selected.delete(n);
-    else if (state.selected.size >= 6) return toast('الحد الأقصى ٦ مقاعد في الحجز الواحد');
-    else state.selected.add(n);
-    seat.setAttribute('aria-pressed', state.selected.has(n));
+  const step = el.closest('.step');
+  if (step && !step.disabled) {
+    state.qty += Number(step.dataset.step);
     return updateSummary();
   }
   const tripBtn = el.closest('[data-trip]');
