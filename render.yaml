@@ -1,6 +1,6 @@
 # نشر مجاني على Render (الخطة المجانية) + قاعدة بيانات Neon المجانية
 # ارفع المشروع إلى GitHub ثم اختر New → Blueprint
-# بعد الإنشاء: أضف المتغير DATABASE_URL يدوياً (رابط Neon) من Environment
+# بعد الإنشاء: أضف DATABASE_URL (رابط Neon) و ADMIN_PASSWORD (كلمة مرور المدير) من Environment
 services:
   - type: web
     name: duroob
@@ -12,5 +12,11 @@ services:
     envVars:
       - key: DATABASE_URL
         sync: false          # تُدخَل يدوياً، لا تُكتب في الملف
+      - key: ADMIN_USER
+        value: admin
+      - key: ADMIN_PASSWORD
+        sync: false          # كلمة مرور المدير (٨ أحرف على الأقل): تُدخَل يدوياً
+      - key: SESSION_SECRET
+        generateValue: true  # تُولَّد تلقائياً لتوقيع جلسة المدير
       - key: TZ_OFFSET_HOURS
         value: "3"

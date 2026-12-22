@@ -1,8 +1,11 @@
+import './env.js'; // يجب أن يبقى أول استيراد: يحمّل .env قبل قراءة الإعدادات
 import express from 'express';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { query, tx, dbKind, initSchema, ensureTrips, nowLocal, addMinutes, DAY_NAMES } from './db.js';
+import { HttpError, rateLimit, normDigits, samePhone } from './util.js';
+import { admin } from './admin.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -23,18 +26,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// ---------- أدوات مساعدة ----------
-const AR_DIGITS = '٠١٢٣٤٥٦٧٨٩';
-const normDigits = (s) =>
-  String(s ?? '')
-    .replace(/[٠-٩]/g, (d) => AR_DIGITS.indexOf(d))
-    .replace(/\D/g, '');
-const samePhone = (a, b) => {
-  const x = normDigits(a).slice(-9);
-  const y = normDigits(b).slice(-9);
-  return x.length >= 8 && x === y;
-};
-
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 function newCode() {
   const bytes = crypto.randomBytes(6);
@@ -43,73 +34,74 @@ function newCode() {
   return `DR-${s}`;
 }
 
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-// تحديد معدل بسيط في الذاكرة لمسارات الحجز
-const hits = new Map();
-function rateLimit(max, windowMs) {
-  return (req, res, next) => {
-    const now = Date.now();
-    const arr = (hits.get(req.ip) || []).filter((t) => now - t < windowMs);
-    if (arr.length >= max) return next(new HttpError(429, 'محاولات كثيرة، حاول بعد قليل'));
-    arr.push(now);
-    hits.set(req.ip, arr);
-    next();
-  };
-}
-setInterval(() => hits.clear(), 10 * 60 * 1000).unref();
-
 const TRIP_SELECT = `
   SELECT t.id, t.label, t.service_date, t.checkin_at, t.departs_at, t.price, t.seats_total,
+         t.status, (t.run_id IS NULL) AS is_extra,
          c.id AS carrier_id, c.name AS carrier_name,
-         t.seats_total - (SELECT COUNT(*)::int FROM booking_seats s WHERE s.trip_id = t.id) AS seats_left
+         t.seats_total - COALESCE((SELECT SUM(b.qty)::int FROM bookings b WHERE b.trip_id = t.id AND b.status = 'confirmed'), 0) AS seats_left
     FROM trips t
     JOIN carriers c ON c.id = t.carrier_id`;
 
-// وجهات كل شركة: بيانات شبه ثابتة نحفظها في الذاكرة لتقليل الاستعلامات (مهم مع Neon)
-let carrierCities = new Map();
-async function refreshCarrierCities() {
-  const rows = await query(
-    `SELECT cc.carrier_id, ci.id, ci.name FROM carrier_cities cc JOIN cities ci ON ci.id = cc.city_id ORDER BY ci.id`
-  );
-  const m = new Map();
-  for (const r of rows) {
-    if (!m.has(r.carrier_id)) m.set(r.carrier_id, []);
-    m.get(r.carrier_id).push({ id: r.id, name: r.name });
+// يضيف وجهات شركة كل رحلة باستعلام واحد
+async function withCities(rows) {
+  const ids = [...new Set(rows.map((r) => r.carrier_id))];
+  const map = new Map();
+  if (ids.length) {
+    const links = await query(
+      `SELECT cc.carrier_id, ci.id, ci.name FROM carrier_cities cc JOIN cities ci ON ci.id = cc.city_id
+        WHERE cc.carrier_id = ANY($1::int[]) ORDER BY ci.id`,
+      [ids]
+    );
+    for (const l of links) {
+      if (!map.has(l.carrier_id)) map.set(l.carrier_id, []);
+      map.get(l.carrier_id).push({ id: l.id, name: l.name });
+    }
   }
-  carrierCities = m;
+  return rows.map((r) => ({ ...r, cities: map.get(r.carrier_id) || [] }));
 }
-const citiesOf = (carrierId) => carrierCities.get(carrierId) || [];
-const shapeTrip = (t) => ({ ...t, cities: citiesOf(t.carrier_id) });
 
-// ---------- واجهات API ----------
+// ---------- واجهات API العامة ----------
 // لا تلمس قاعدة البيانات عمداً: فحوص الصحة الدورية لن توقظ Neon ولن تستهلك ساعاته المجانية
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, db: dbKind, time: nowLocal() });
 });
 
 app.get('/api/cities', async (req, res) => {
-  res.json(await query('SELECT id, name FROM cities ORDER BY id'));
+  res.json(
+    await query(
+      `SELECT DISTINCT ci.id, ci.name FROM cities ci
+         JOIN carrier_cities cc ON cc.city_id = ci.id JOIN carriers c ON c.id = cc.carrier_id
+        WHERE c.active ORDER BY ci.id`
+    )
+  );
 });
 
-// الشركات الناقلة مع وجهاتها ومواعيدها (للعرض)
+// الشركات الناقلة مع وجهاتها ومواعيدها الثابتة ورحلاتها الاستثنائية القادمة (للعرض)
 app.get('/api/carriers', async (req, res) => {
-  const rows = await query('SELECT id, name, price, seats, runs FROM carriers ORDER BY id');
+  const [carriers, runs, links, extras] = await Promise.all([
+    query('SELECT id, name, price, seats, note FROM carriers WHERE active ORDER BY id'),
+    query('SELECT id, carrier_id, label, days, checkin, depart, next_day FROM carrier_runs ORDER BY id'),
+    query('SELECT cc.carrier_id, ci.id, ci.name FROM carrier_cities cc JOIN cities ci ON ci.id = cc.city_id ORDER BY ci.id'),
+    query(
+      `SELECT carrier_id, label, service_date, checkin_at, departs_at FROM trips
+        WHERE run_id IS NULL AND status = 'active' AND departs_at > $1 ORDER BY departs_at`,
+      [nowLocal()]
+    ),
+  ]);
   res.json(
-    rows.map((c) => ({
+    carriers.map((c) => ({
       ...c,
-      runs: JSON.parse(c.runs).map((r) => ({
-        label: r.label,
-        days: r.days.length === 7 ? 'يومياً' : r.days.map((d) => DAY_NAMES[d]).join(' · '),
-        checkin: r.checkin,
-        depart: r.depart,
-      })),
-      cities: citiesOf(c.id),
+      runs: runs
+        .filter((r) => r.carrier_id === c.id)
+        .map((r) => ({
+          label: r.label,
+          days: r.days.length === 7 ? 'يومياً' : r.days.map((d) => DAY_NAMES[d]).join(' · '),
+          checkin: r.checkin,
+          depart: r.depart,
+          next_day: r.next_day,
+        })),
+      cities: links.filter((l) => l.carrier_id === c.id).map((l) => ({ id: l.id, name: l.name })),
+      extras: extras.filter((e) => e.carrier_id === c.id).slice(0, 5),
     }))
   );
 });
@@ -123,19 +115,19 @@ app.get('/api/trips', async (req, res) => {
     `${TRIP_SELECT}
       JOIN carrier_cities cc ON cc.carrier_id = t.carrier_id
      WHERE cc.city_id = $1 AND t.service_date = $2 AND t.departs_at > $3
-     ORDER BY t.departs_at`,
+       AND t.status = 'active' AND c.active
+     ORDER BY t.departs_at, t.id`,
     [to, date, nowLocal()]
   );
-  res.json(rows.map(shapeTrip));
+  res.json(await withCities(rows));
 });
 
 app.get('/api/trips/:id', async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) throw new HttpError(404, 'الرحلة غير موجودة');
-  const [trip] = await query(`${TRIP_SELECT} WHERE t.id = $1`, [id]);
-  if (!trip) throw new HttpError(404, 'الرحلة غير موجودة');
-  const taken = (await query('SELECT seat FROM booking_seats WHERE trip_id = $1 ORDER BY seat', [trip.id])).map((r) => r.seat);
-  res.json({ ...shapeTrip(trip), taken });
+  const [trip] = await query(`${TRIP_SELECT} WHERE t.id = $1 AND t.status = 'active' AND c.active`, [id]);
+  if (!trip) throw new HttpError(404, 'الرحلة غير متاحة');
+  res.json((await withCities([trip]))[0]);
 });
 
 async function loadBooking(code) {
@@ -145,75 +137,70 @@ async function loadBooking(code) {
   );
   if (!b) return null;
   const [trip] = await query(`${TRIP_SELECT} WHERE t.id = $1`, [b.trip_id]);
-  const seats = (await query('SELECT seat FROM booking_seats WHERE booking_id = $1 ORDER BY seat', [b.id])).map((r) => r.seat);
-  return { ...b, trip: shapeTrip(trip), seats };
+  return { ...b, trip: (await withCities([trip]))[0] };
 }
 
-app.post('/api/bookings', rateLimit(15, 60_000), async (req, res) => {
-  const { tripId, cityId, seats, name, phone } = req.body ?? {};
+app.post('/api/bookings', rateLimit('book', 15, 60_000), async (req, res) => {
+  const { tripId, cityId, qty, name, phone } = req.body ?? {};
   const cleanName = String(name ?? '').trim();
   if (cleanName.length < 2 || cleanName.length > 60) throw new HttpError(400, 'أدخل اسماً صحيحاً');
   if (normDigits(phone).length < 8 || normDigits(phone).length > 15)
     throw new HttpError(400, 'رقم الهاتف غير صحيح');
-  if (!Array.isArray(seats) || seats.length < 1 || seats.length > 6)
-    throw new HttpError(400, 'اختر من مقعد إلى ٦ مقاعد');
-  const seatList = [...new Set(seats.map(Number))];
-  if (seatList.length !== seats.length || seatList.some((s) => !Number.isInteger(s) || s < 1))
-    throw new HttpError(400, 'مقاعد غير صالحة');
+  const count = Number(qty);
+  if (!Number.isInteger(count) || count < 1 || count > 6) throw new HttpError(400, 'عدد المقاعد من ١ إلى ٦');
   if (!Number.isInteger(Number(tripId)) || !Number.isInteger(Number(cityId))) throw new HttpError(400, 'بيانات غير صالحة');
 
-  let code;
-  try {
-    code = await tx(async (t) => {
-      // قفل صف الرحلة يسلسل الحجوزات المتزامنة على الرحلة نفسها
-      const [trip] = await t.query('SELECT * FROM trips WHERE id = $1 FOR UPDATE', [Number(tripId)]);
-      if (!trip) throw new HttpError(404, 'الرحلة غير موجودة');
-      if (trip.departs_at <= nowLocal()) throw new HttpError(400, 'انطلقت هذه الرحلة بالفعل');
-      if (seatList.some((s) => s > trip.seats_total)) throw new HttpError(400, 'مقاعد غير صالحة');
-      const served = await t.query('SELECT 1 FROM carrier_cities WHERE carrier_id = $1 AND city_id = $2', [trip.carrier_id, Number(cityId)]);
-      if (!served.length) throw new HttpError(400, 'هذه الشركة لا تسافر إلى الوجهة المختارة');
+  const code = await tx(async (t) => {
+    // قفل صف الرحلة يسلسل الحجوزات المتزامنة عليها، فلا يتجاوز المجموع سعة الحافلة أبداً
+    const [trip] = await t.query('SELECT * FROM trips WHERE id = $1 FOR UPDATE', [Number(tripId)]);
+    if (!trip) throw new HttpError(404, 'الرحلة غير موجودة');
+    const [car] = await t.query('SELECT active FROM carriers WHERE id = $1', [trip.carrier_id]);
+    if (trip.status !== 'active' || !car?.active) throw new HttpError(400, 'هذه الرحلة غير متاحة للحجز');
+    if (trip.departs_at <= nowLocal()) throw new HttpError(400, 'انطلقت هذه الرحلة بالفعل');
+    const served = await t.query('SELECT 1 FROM carrier_cities WHERE carrier_id = $1 AND city_id = $2', [trip.carrier_id, Number(cityId)]);
+    if (!served.length) throw new HttpError(400, 'هذه الشركة لا تسافر إلى الوجهة المختارة');
 
-      const c = newCode();
-      const [bk] = await t.query(
-        'INSERT INTO bookings (code, trip_id, city_id, name, phone, total) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
-        [c, trip.id, Number(cityId), cleanName, normDigits(phone), trip.price * seatList.length]
-      );
-      for (const seat of seatList)
-        await t.query('INSERT INTO booking_seats (booking_id, trip_id, seat) VALUES ($1, $2, $3)', [bk.id, trip.id, seat]);
-      return c;
-    });
-  } catch (e) {
-    // القيد الفريد (trip_id, seat) هو خط الدفاع الأخير ضد الحجز المزدوج
-    if (e.code === '23505' && /booking_seats/.test(`${e.table ?? ''} ${e.constraint ?? ''} ${e.message ?? ''}`))
-      throw new HttpError(409, 'عذراً، تم حجز أحد المقاعد للتو. اختر مقاعد أخرى.');
-    throw e;
-  }
+    const [{ booked }] = await t.query(
+      "SELECT COALESCE(SUM(qty), 0)::int AS booked FROM bookings WHERE trip_id = $1 AND status = 'confirmed'",
+      [trip.id]
+    );
+    const left = trip.seats_total - booked;
+    if (count > left)
+      throw new HttpError(409, left > 0 ? `المتبقي في هذه الرحلة ${left} مقعد فقط. قلّل العدد وأعد المحاولة.` : 'اكتملت هذه الرحلة.');
+
+    const c = newCode();
+    await t.query(
+      'INSERT INTO bookings (code, trip_id, city_id, name, phone, qty, total) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+      [c, trip.id, Number(cityId), cleanName, normDigits(phone), count, trip.price * count]
+    );
+    return c;
+  });
   res.status(201).json(await loadBooking(code));
 });
 
-app.post('/api/bookings/lookup', rateLimit(30, 60_000), async (req, res) => {
+app.post('/api/bookings/lookup', rateLimit('lookup', 30, 60_000), async (req, res) => {
   const b = await loadBooking(req.body?.code ?? '');
   if (!b || !samePhone(b.phone, req.body?.phone)) throw new HttpError(404, 'لم نجد حجزاً بهذه البيانات');
   res.json(b);
 });
 
-app.post('/api/bookings/cancel', rateLimit(15, 60_000), async (req, res) => {
+app.post('/api/bookings/cancel', rateLimit('cancel', 15, 60_000), async (req, res) => {
   const b = await loadBooking(req.body?.code ?? '');
   if (!b || !samePhone(b.phone, req.body?.phone)) throw new HttpError(404, 'لم نجد حجزاً بهذه البيانات');
   if (b.status === 'cancelled') throw new HttpError(400, 'الحجز ملغى مسبقاً');
   if (addMinutes(nowLocal(), 120) >= b.trip.departs_at)
     throw new HttpError(400, 'لا يمكن الإلغاء قبل أقل من ساعتين من الانطلاق');
-  await tx(async (t) => {
-    await t.query('DELETE FROM booking_seats WHERE booking_id = $1', [b.id]);
-    await t.query("UPDATE bookings SET status = 'cancelled' WHERE id = $1", [b.id]);
-  });
+  await query("UPDATE bookings SET status = 'cancelled' WHERE id = $1", [b.id]);
   res.json(await loadBooking(b.code));
 });
 
+// ---------- لوحة الإدارة ----------
+app.use('/api/admin', admin);
+
 app.use('/api', (req, res, next) => next(new HttpError(404, 'غير موجود')));
 
-// ---------- الواجهة الثابتة ----------
-app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h' }));
+// ---------- الواجهة الثابتة (/admin يخدم admin.html) ----------
+app.use(express.static(path.join(__dirname, 'public'), { maxAge: '1h', extensions: ['html'] }));
 
 // ---------- معالج الأخطاء ----------
 app.use((err, req, res, next) => {
@@ -224,13 +211,13 @@ app.use((err, req, res, next) => {
 });
 
 async function refreshTrips() {
-  await initSchema();
   await ensureTrips(14);
-  await refreshCarrierCities();
 }
+
 // قد تحتاج قاعدة Neon المجانية لحظات لتستيقظ، فنعيد المحاولة قبل الاستسلام
 for (let attempt = 1; ; attempt++) {
   try {
+    await initSchema();
     await refreshTrips();
     break;
   } catch (e) {
