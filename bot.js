@@ -1,5 +1,6 @@
 // بوت تيلجرام لدروب: قائمة بأزرار، وحجز خطوة بخطوة، واستعلام عن التذكرة
 import { createHash } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 const BASE = process.env.TELEGRAM_API_BASE || 'https://api.telegram.org';
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
@@ -14,6 +15,7 @@ const tg = (method, body) =>
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(40_000),
   }).then((r) => r.json());
 
 const send = (chat_id, text, keyboard) =>
@@ -25,8 +27,15 @@ const send = (chat_id, text, keyboard) =>
 const btn = (text, data) => ({ text, callback_data: data });
 const chunk = (a, n) => (a.length ? [a.slice(0, n), ...chunk(a.slice(n), n)] : []);
 
-async function api(path, opts) {
-  const r = await fetch(site + path, opts);
+// الطلبات تصل من 127.0.0.1، فنعطي كل محادثة تيلجرام مفتاحاً خاصاً بها لتحديد المعدل
+// حتى لا يتشارك كل زبائن البوت عدّاداً واحداً (فيحجب أحدهم الجميع)
+const chatCtx = new AsyncLocalStorage();
+async function api(path, opts = {}) {
+  const r = await fetch(site + path, {
+    ...opts,
+    headers: { ...(opts.headers || {}), 'x-forwarded-for': `tg-${chatCtx.getStore() ?? 'x'}` },
+    signal: AbortSignal.timeout(20_000),
+  });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || 'تعذّر تنفيذ الطلب');
   return data;
@@ -41,8 +50,16 @@ const addDays = (iso, n) => {
 };
 const hhmm = (v) => {
   const m = String(v ?? '').match(/(\d{2}):(\d{2})/);
-  return m ? `${m[1]}:${m[2]}` : '--:--';
+  if (!m) return '--:--';
+  const h = Number(m[1]);
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${m[2]} ${h < 12 ? 'صباحاً' : 'مساءً'}`;
 };
+// التاريخ بالعربية مثل: الأربعاء 23 كانون الأول 2026
+const fmtDay = (iso) =>
+  new Date(`${iso}T12:00:00Z`).toLocaleDateString('ar-SY-u-nu-latn', {
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC',
+  });
 const money = (n) => `${Number(n).toLocaleString('en')} ل.س`;
 const cleanPhone = (p) => {
   const d = String(p).replace(/\D/g, '');
@@ -66,7 +83,7 @@ const HELP =
 const details = (s) =>
   [
     `المدينة: ${s.cityName}`,
-    `التاريخ: ${s.date}`,
+    `التاريخ: ${fmtDay(s.date)}`,
     `الشركة: ${s.trip.carrier_name}`,
     `الانطلاق: ${hhmm(s.trip.departs_at)}`,
     `المقاعد: ${s.seats}`,
@@ -90,7 +107,7 @@ async function askDate(chat) {
   const t = today();
   const rows = [0, 1, 2].map((n) => {
     const d = addDays(t, n);
-    const label = n === 0 ? `اليوم ${d}` : n === 1 ? `غداً ${d}` : d;
+    const label = (n === 0 ? 'اليوم: ' : n === 1 ? 'غداً: ' : '') + fmtDay(d);
     return [btn(label, `d:${d}`)];
   });
   return send(chat, `المدينة: ${s.cityName}\nاختر تاريخ السفر:`, [...rows, [btn('↩️ القائمة', 'menu')]]);
@@ -102,7 +119,7 @@ async function showTrips(chat, date) {
   const trips = await api(`/api/trips?to=${s.cityId}&date=${date}`);
   const open = trips.filter((t) => t.seats_left > 0).slice(0, 10);
   if (!open.length) {
-    return send(chat, `لا توجد رحلات متاحة بتاريخ ${date}.`, [
+    return send(chat, `لا توجد رحلات متاحة بتاريخ ${fmtDay(date)}.`, [
       [btn('📅 اختر تاريخاً آخر', 'redate')],
       [btn('↩️ القائمة', 'menu')],
     ]);
@@ -111,7 +128,7 @@ async function showTrips(chat, date) {
   s.trips = open;
   s.step = 'trip';
   const rows = open.map((t) => [btn(`${hhmm(t.departs_at)} · ${t.carrier_name} · متاح ${t.seats_left}`, `t:${t.id}`)]);
-  return send(chat, `رحلات ${date} إلى ${s.cityName}:\nاختر الرحلة:`, [...rows, [btn('↩️ القائمة', 'menu')]]);
+  return send(chat, `رحلات ${fmtDay(date)} إلى ${s.cityName}:\nاختر الرحلة:`, [...rows, [btn('↩️ القائمة', 'menu')]]);
 }
 
 async function pickTrip(chat, id) {
@@ -215,12 +232,14 @@ async function onMessage(m) {
     }
     if (s.step === 'ticket_phone') {
       const b = await api('/api/bookings/lookup', json({ code: s.code, phone: text }));
-      sessions.delete(chat);
-      const st = b.status === 'cancelled' ? 'ملغى' : 'مؤكد';
+      const cancelled = b.status === 'cancelled';
+      sessions.set(chat, { step: 'ticket_view', code: b.code, phone: text });
+      const st = cancelled ? 'ملغى' : 'مؤكد';
+      const kb = cancelled ? MENU : [[btn('❌ إلغاء هذا الحجز', 'cx')], [btn('↩️ القائمة', 'menu')]];
       return send(
         chat,
-        `🎫 حجزك\nرمز الحجز: ${b.code}\nالوجهة: ${b.city_name}\nالشركة: ${b.trip.carrier_name}\nالتاريخ: ${b.trip.service_date}\nالانطلاق: ${hhmm(b.trip.departs_at)}\nالمقاعد: ${b.qty}\nالإجمالي: ${money(b.total)}\nالحالة: ${st}`,
-        MENU
+        `🎫 حجزك\nرمز الحجز: ${b.code}\nالوجهة: ${b.city_name}\nالشركة: ${b.trip.carrier_name}\nالتاريخ: ${fmtDay(b.trip.service_date)}\nالانطلاق: ${hhmm(b.trip.departs_at)}\nالمقاعد: ${b.qty}\nالإجمالي: ${money(b.total)}\nالحالة: ${st}`,
+        kb
       );
     }
     return send(chat, 'اختر من الأزرار أدناه، أو أرسل /cancel.', MENU);
@@ -232,7 +251,8 @@ async function onMessage(m) {
 // ---------- معالجة الأزرار ----------
 async function onCallback(q) {
   tg('answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
-  const chat = q.message.chat.id;
+  const chat = q.message?.chat?.id;
+  if (!chat) return;
   const [key, val] = String(q.data || '').split(/:(.*)/);
   try {
     switch (key) {
@@ -271,6 +291,21 @@ async function onCallback(q) {
       }
       case 'ok':
         return confirmBooking(chat, q.from);
+      case 'cx': {
+        const s = sessions.get(chat);
+        if (s?.step !== 'ticket_view') return menu(chat, 'انتهت الجلسة، افتح تذكرتك من جديد.');
+        return send(chat, `هل تريد إلغاء الحجز ${s.code}؟\nلا يمكن التراجع عن الإلغاء.`, [
+          [btn('✅ نعم، ألغِ الحجز', 'cy')],
+          [btn('↩️ لا، رجوع', 'menu')],
+        ]);
+      }
+      case 'cy': {
+        const s = sessions.get(chat);
+        if (s?.step !== 'ticket_view') return menu(chat, 'انتهت الجلسة، افتح تذكرتك من جديد.');
+        await api('/api/bookings/cancel', json({ code: s.code, phone: s.phone }));
+        sessions.delete(chat);
+        return send(chat, `تم إلغاء الحجز ${s.code}، وعادت المقاعد للبيع.`, MENU);
+      }
       case 'no':
         sessions.delete(chat);
         return menu(chat, 'تم الإلغاء، ولم يُحجز أي شيء.');
@@ -289,9 +324,22 @@ export const webhookSecret = () => createHash('sha256').update(TOKEN).digest('he
 
 // يُستدعى من server.js عند وصول تحديث من تيلجرام (Webhook)
 export async function handleUpdate(u) {
-  if (u?.message) await onMessage(u.message);
-  if (u?.callback_query) await onCallback(u.callback_query);
+  const chat = u?.message?.chat ?? u?.callback_query?.message?.chat;
+  if (!chat || chat.type !== 'private') return; // البوت للمحادثات الخاصة فقط
+  await chatCtx.run(chat.id, async () => {
+    if (u.message) await onMessage(u.message);
+    if (u.callback_query) await onCallback(u.callback_query);
+  });
 }
+
+// تنظيف الجلسات المهجورة (بعد 30 دقيقة) حتى لا تتراكم في الذاكرة
+const touched = new Map();
+const origSet = sessions.set.bind(sessions);
+sessions.set = (k, v) => (touched.set(k, Date.now()), origSet(k, v));
+setInterval(() => {
+  const cut = Date.now() - 30 * 60_000;
+  for (const [k, t] of touched) if (t < cut) { touched.delete(k); sessions.delete(k); }
+}, 5 * 60_000).unref();
 
 let offset = 0;
 async function loop() {
@@ -315,11 +363,11 @@ async function loop() {
 }
 
 async function registerWebhook() {
+  // لا نستخدم drop_pending_updates: الحاوية تستيقظ بسبب رسالة زبون، وإسقاطها يضيّع تلك الرسالة
   const r = await tg('setWebhook', {
-    url: `${PUBLIC}/telegram`,
+    url: `${PUBLIC.replace(/\/+$/, '')}/telegram`,
     secret_token: webhookSecret(),
     allowed_updates: ALLOWED,
-    drop_pending_updates: true,
   });
   console.log(r.ok ? 'تم تسجيل الـ Webhook' : `فشل الـ Webhook: ${r.description}`);
 }
