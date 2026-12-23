@@ -33,7 +33,12 @@ const chatCtx = new AsyncLocalStorage();
 async function api(path, opts = {}) {
   const r = await fetch(site + path, {
     ...opts,
-    headers: { ...(opts.headers || {}), 'x-forwarded-for': `tg-${chatCtx.getStore() ?? 'x'}` },
+    headers: {
+      ...(opts.headers || {}),
+      'x-forwarded-for': `tg-${chatCtx.getStore()?.chat ?? 'x'}`,
+      'x-bot-key': webhookSecret(), // يثبت للخادم أن الطلب من البوت نفسه
+      ...(chatCtx.getStore()?.user ? { 'x-tg-user': chatCtx.getStore().user } : {}),
+    },
     signal: AbortSignal.timeout(20_000),
   });
   const data = await r.json().catch(() => ({}));
@@ -60,6 +65,10 @@ const fmtDay = (iso) =>
   new Date(`${iso}T12:00:00Z`).toLocaleDateString('ar-SY-u-nu-latn', {
     weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC',
   });
+// سطرا التواجد والانطلاق (مع تنبيه إن كان الانطلاق بعد منتصف الليل)
+const nextDay = (t) => String(t.departs_at).slice(0, 10) > String(t.checkin_at).slice(0, 10);
+const timesLines = (t) =>
+  `التواجد في الكراج: ${hhmm(t.checkin_at)}\nالانطلاق: ${hhmm(t.departs_at)}${nextDay(t) ? ' (بعد منتصف الليل)' : ''}`;
 const money = (n) => `${Number(n).toLocaleString('en')} ل.س`;
 const cleanPhone = (p) => {
   const d = String(p).replace(/\D/g, '');
@@ -85,7 +94,7 @@ const details = (s) =>
     `المدينة: ${s.cityName}`,
     `التاريخ: ${fmtDay(s.date)}`,
     `الشركة: ${s.trip.carrier_name}`,
-    `الانطلاق: ${hhmm(s.trip.departs_at)}`,
+    timesLines(s.trip),
     `المقاعد: ${s.seats}`,
     `الاسم: ${s.name}`,
     `الهاتف: ${s.phone}`,
@@ -141,7 +150,7 @@ async function pickTrip(chat, id) {
   const nums = Array.from({ length: max }, (_, i) => btn(String(i + 1), `s:${i + 1}`));
   return send(
     chat,
-    `الرحلة: ${trip.carrier_name}\nالانطلاق ${hhmm(trip.departs_at)} · سعر المقعد ${money(trip.price)}\n\nكم مقعداً تحتاج؟`,
+    `الرحلة: ${trip.carrier_name}\n${timesLines(trip)}\nسعر المقعد: ${money(trip.price)}\n\nكم مقعداً تحتاج؟`,
     [...chunk(nums, 3), [btn('↩️ القائمة', 'menu')]]
   );
 }
@@ -159,10 +168,7 @@ async function confirmBooking(chat, from) {
     `✅ تم الحجز بنجاح\nرمز الحجز: ${b.code}\n${details(s)}\n\nاحتفظ بالرمز، ويمكنك متابعة حجزك من زر «🎫 تذكرتي».`,
     MENU
   );
-  if (OWNER && String(OWNER) !== String(chat)) {
-    const who = from?.username ? `@${from.username}` : `معرّف ${from?.id ?? '؟'}`;
-    await send(OWNER, `حجز جديد عبر البوت (${who})\nرمز الحجز: ${b.code}\n${details(s)}`);
-  }
+  // إشعار المالك يُرسل الآن من الخادم (يشمل الحجز من الموقع والبوت)
 }
 
 // ---------- تذكرتي ----------
@@ -187,7 +193,7 @@ async function browseCity(chat, id) {
   const open = trips.filter((t) => t.seats_left > 0);
   const text = open.length
     ? `رحلات اليوم إلى ${city?.name ?? ''}:\n` +
-      open.slice(0, 15).map((t) => `• ${hhmm(t.departs_at)} · ${t.carrier_name} · متاح ${t.seats_left}`).join('\n')
+      open.slice(0, 15).map((t) => `• ${t.carrier_name}: تواجد ${hhmm(t.checkin_at)} · انطلاق ${hhmm(t.departs_at)} · متاح ${t.seats_left}`).join('\n')
     : `لا توجد رحلات متاحة اليوم إلى ${city?.name ?? ''}.`;
   return send(chat, text, [[btn('📝 احجز رحلة', 'book')], [btn('↩️ القائمة', 'menu')]]);
 }
@@ -238,7 +244,7 @@ async function onMessage(m) {
       const kb = cancelled ? MENU : [[btn('❌ إلغاء هذا الحجز', 'cx')], [btn('↩️ القائمة', 'menu')]];
       return send(
         chat,
-        `🎫 حجزك\nرمز الحجز: ${b.code}\nالوجهة: ${b.city_name}\nالشركة: ${b.trip.carrier_name}\nالتاريخ: ${fmtDay(b.trip.service_date)}\nالانطلاق: ${hhmm(b.trip.departs_at)}\nالمقاعد: ${b.qty}\nالإجمالي: ${money(b.total)}\nالحالة: ${st}`,
+        `🎫 حجزك\nرمز الحجز: ${b.code}\nالوجهة: ${b.city_name}\nالشركة: ${b.trip.carrier_name}\nالتاريخ: ${fmtDay(b.trip.service_date)}\n${timesLines(b.trip)}\nالمقاعد: ${b.qty}\nالإجمالي: ${money(b.total)}\nالحالة: ${st}`,
         kb
       );
     }
@@ -322,11 +328,40 @@ const ALLOWED = ['message', 'callback_query'];
 
 export const webhookSecret = () => createHash('sha256').update(TOKEN).digest('hex').slice(0, 40);
 
+// هل الطلب قادم من البوت نفسه؟ (مفتاح داخلي لا يعرفه الزوار) ومن أي اسم مستخدم
+export const isBotRequest = (req) => !!TOKEN && req.get('x-bot-key') === webhookSecret();
+export const botUser = (req) => (isBotRequest(req) ? String(req.get('x-tg-user') || '') : '');
+export const sourceLabel = (req) => {
+  if (!isBotRequest(req)) return 'من الموقع';
+  const u = botUser(req);
+  return u ? `عبر البوت (@${u})` : 'عبر البوت';
+};
+
+// إشعار لصاحب الموقع (يُستدعى من الخادم عند إلغاء حجز من الموقع أو من البوت)
+export function notifyOwner(text) {
+  if (!TOKEN || !OWNER) return;
+  send(OWNER, text).catch((e) => console.error('telegram notify:', e.message));
+}
+export const bookingSummary = (b) =>
+  [
+    `رمز الحجز: ${b.code}`,
+    `الاسم: ${b.name}`,
+    `الهاتف: ${b.phone}`,
+    `الوجهة: ${b.city_name}`,
+    `الشركة: ${b.trip.carrier_name}`,
+    `التاريخ: ${fmtDay(b.trip.service_date)}`,
+    timesLines(b.trip),
+    `المقاعد: ${b.qty}`,
+    `الإجمالي: ${money(b.total)}`,
+  ].join('\n');
+
 // يُستدعى من server.js عند وصول تحديث من تيلجرام (Webhook)
 export async function handleUpdate(u) {
   const chat = u?.message?.chat ?? u?.callback_query?.message?.chat;
   if (!chat || chat.type !== 'private') return; // البوت للمحادثات الخاصة فقط
-  await chatCtx.run(chat.id, async () => {
+  const raw = u.message?.from?.username ?? u.callback_query?.from?.username ?? '';
+  const user = /^[A-Za-z0-9_]{3,32}$/.test(raw) ? raw : ''; // اسم مستخدم تيلجرام الصالح فقط
+  await chatCtx.run({ chat: chat.id, user }, async () => {
     if (u.message) await onMessage(u.message);
     if (u.callback_query) await onCallback(u.callback_query);
   });

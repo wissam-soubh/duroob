@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { query, tx, dbKind, initSchema, ensureTrips, nowLocal, addMinutes, DAY_NAMES } from './db.js';
 import { HttpError, rateLimit, normDigits, samePhone } from './util.js';
 import { admin } from './admin.js';
-import { start as startBot, handleUpdate, webhookSecret } from './bot.js';
+import { start as startBot, handleUpdate, webhookSecret, notifyOwner, bookingSummary, sourceLabel } from './bot.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -176,7 +176,10 @@ app.post('/api/bookings', rateLimit('book', 15, 60_000), async (req, res) => {
     );
     return c;
   });
-  res.status(201).json(await loadBooking(code));
+  const made = await loadBooking(code);
+  const via = sourceLabel(req);
+  notifyOwner(`✅ حجز جديد ${via}\n${bookingSummary(made)}`);
+  res.status(201).json(made);
 });
 
 app.post('/api/bookings/lookup', rateLimit('lookup', 30, 60_000), async (req, res) => {
@@ -192,7 +195,10 @@ app.post('/api/bookings/cancel', rateLimit('cancel', 15, 60_000), async (req, re
   if (addMinutes(nowLocal(), 120) >= b.trip.departs_at)
     throw new HttpError(400, 'لا يمكن الإلغاء قبل أقل من ساعتين من الانطلاق');
   await query("UPDATE bookings SET status = 'cancelled' WHERE id = $1", [b.id]);
-  res.json(await loadBooking(b.code));
+  const done = await loadBooking(b.code);
+  const via = sourceLabel(req);
+  notifyOwner(`❌ إلغاء حجز ${via}\n${bookingSummary(done)}\n\nعادت المقاعد للبيع.`);
+  res.json(done);
 });
 
 // ---------- لوحة الإدارة ----------

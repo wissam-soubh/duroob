@@ -8,8 +8,21 @@ let impl;
 
 if (process.env.DATABASE_URL) {
   const { default: pg } = await import('pg');
+  // Supabase وNeon يفرضان اتصالاً مشفراً (TLS). نزيل sslmode من الرابط ونضبط التشفير بأنفسنا
+  // حتى لا يفشل الاتصال بخطأ "self-signed certificate". للاتصال بقاعدة محلية بلا تشفير: DATABASE_SSL=off
+  let dbUrl = process.env.DATABASE_URL.trim();
+  let host = '';
+  try {
+    const u = new URL(dbUrl);
+    host = u.hostname;
+    u.searchParams.delete('sslmode');
+    dbUrl = u.toString();
+  } catch {}
+  const local = ['localhost', '127.0.0.1', '::1'].includes(host);
+  const ssl = process.env.DATABASE_SSL === 'off' || local ? false : { rejectUnauthorized: false };
   const pool = new pg.Pool({
-    connectionString: process.env.DATABASE_URL,
+    connectionString: dbUrl,
+    ssl,
     max: 5,
     idleTimeoutMillis: 20_000,
     connectionTimeoutMillis: 20_000, // Neon المجاني قد يحتاج لحظات ليستيقظ بعد الخمول
@@ -39,7 +52,7 @@ if (process.env.DATABASE_URL) {
   try {
     ({ PGlite } = await import('@electric-sql/pglite'));
   } catch {
-    console.error('DATABASE_URL غير مضبوطة. أضف رابط قاعدة البيانات (Neon) في متغيرات البيئة ثم أعد التشغيل.');
+    console.error('DATABASE_URL غير مضبوطة. أضف رابط قاعدة البيانات (Neon أو Supabase) في متغيرات البيئة ثم أعد التشغيل.');
     process.exit(1);
   }
   const dir = process.env.DATA_DIR || path.join(process.cwd(), 'data');
