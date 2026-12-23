@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { query, tx, dbKind, initSchema, ensureTrips, nowLocal, addMinutes, DAY_NAMES } from './db.js';
 import { HttpError, rateLimit, normDigits, samePhone } from './util.js';
 import { admin } from './admin.js';
+import { start as startBot } from './bot.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -233,3 +234,4 @@ setInterval(() => refreshTrips().catch((e) => console.error('ensureTrips failed:
 
 const port = Number(process.env.PORT) || 3000;
 app.listen(port, '0.0.0.0', () => console.log(`دروب يعمل على المنفذ ${port} (قاعدة البيانات: ${dbKind})`));
+startBot(port); // يعمل فقط إذا وُجد TELEGRAM_BOT_TOKEN
