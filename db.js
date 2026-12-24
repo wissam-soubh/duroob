@@ -118,6 +118,13 @@ CREATE TABLE IF NOT EXISTS trips (
   status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','cancelled'))
 );
 
+CREATE TABLE IF NOT EXISTS events (
+  id BIGSERIAL PRIMARY KEY,
+  at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  kind TEXT NOT NULL,
+  code TEXT,
+  detail TEXT
+);
 CREATE TABLE IF NOT EXISTS bookings (
   id         SERIAL PRIMARY KEY,
   code       TEXT UNIQUE NOT NULL,

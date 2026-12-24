@@ -91,7 +91,29 @@ const MENU = [
   [btn('🎫 تذكرتي', 'ticket')],
   [btn('❓ مساعدة', 'help')],
 ];
-const menu = (chat, text = 'ماذا تريد أن تفعل؟') => send(chat, text, MENU);
+const menu = (chat, text = 'ماذا تريد أن تفعل؟') =>
+  send(chat, text, String(chat) === String(OWNER) ? [...MENU, [btn('👥 قائمة الركاب اليوم', 'pax')]] : MENU);
+
+// قائمة ركاب اليوم لكل الرحلات، للمالك فقط
+async function passengerList(chat) {
+  if (String(chat) !== String(OWNER)) return menu(chat);
+  const cities = await api('/api/cities');
+  const t = today();
+  const parts = [];
+  for (const c of cities) {
+    const trips = await api(`/api/trips?to=${c.id}&date=${t}`);
+    for (const trip of trips) {
+      const rows = await api(`/api/bot/trip-passengers?trip=${trip.id}`, { headers: botHeaders() });
+      if (!rows.length) continue;
+      const seats = rows.reduce((n, r) => n + r.qty, 0);
+      parts.push(
+        `${c.name} · ${trip.carrier_name} · ${hhmm(trip.departs_at)} (${seats} مقعد)\n` +
+          rows.map((r) => `- ${r.name} · ${r.phone} · ${r.qty}`).join('\n')
+      );
+    }
+  }
+  return send(chat, parts.length ? `ركاب اليوم ${fmtDay(t)}:\n\n${parts.join('\n\n')}` : 'لا يوجد ركاب مسجلون لليوم.', MENU);
+}
 const HELP =
   'دروب: احجز مقعدك في رحلات الحافلات من حمص.\n\n' +
   '• احجز رحلة: تختار المدينة والتاريخ والرحلة وعدد المقاعد، ثم تكتب اسمك ورقمك.\n' +
@@ -124,21 +146,38 @@ async function askDate(chat) {
   if (!s?.cityId) return menu(chat, 'انتهت الجلسة، ابدأ من جديد.');
   s.step = 'date';
   const t = today();
-  const tomorrow = addDays(t, 1);
   const days = Array.from({ length: 14 }, (_, n) => addDays(t, n));
   // نعرض فقط الأيام التي فيها رحلات متاحة (الرحلات الاستثنائية تظهر تلقائياً)
   const counts = await Promise.all(
     days.map(async (d) => (await api(`/api/trips?to=${s.cityId}&date=${d}`)).filter((x) => x.seats_left > 0).length)
   );
-  const open = days.filter((_, i) => counts[i] > 0);
-  if (!open.length) {
+  s.openDays = days.filter((_, i) => counts[i] > 0);
+  if (!s.openDays.length) {
     return send(chat, `لا توجد رحلات متاحة إلى ${s.cityName} خلال الأيام القادمة.`, [[btn('↩️ القائمة', 'menu')]]);
   }
-  const rows = open.map((d) => {
+  return renderDays(chat, 0);
+}
+
+// نعرض أربعة أيام في الصفحة، مع «التالي» و«السابق» لبقية الأيام
+async function renderDays(chat, page) {
+  const s = sessions.get(chat);
+  const t = today();
+  const tomorrow = addDays(t, 1);
+  const per = 4;
+  const pages = Math.ceil(s.openDays.length / per);
+  const slice = s.openDays.slice(page * per, page * per + per);
+  const rows = slice.map((d) => {
     const label = d === t ? `اليوم: ${fmtDay(d)}` : d === tomorrow ? `غداً: ${fmtDay(d)}` : fmtDay(d);
     return [btn(label, `d:${d}`)];
   });
-  return send(chat, `المدينة: ${s.cityName}\nاختر يوم السفر:`, [...rows, [btn('↩️ القائمة', 'menu')]]);
+  const nav = [];
+  if (page > 0) nav.push(btn('⬅️ السابق', `dp:${page - 1}`));
+  if (page < pages - 1) nav.push(btn('التالي ➡️', `dp:${page + 1}`));
+  return send(chat, `المدينة: ${s.cityName}\nاختر يوم السفر (${page + 1} من ${pages}):`, [
+    ...rows,
+    ...(nav.length ? [nav] : []),
+    [btn('↩️ القائمة', 'menu')],
+  ]);
 }
 
 async function showTrips(chat, date) {
@@ -198,7 +237,7 @@ async function myBookings(chat) {
 async function showMyTickets(chat) {
   const list = await myBookings(chat);
   if (!list.length) {
-    return send(chat, 'لا توجد حجوزات مرتبطة بحسابك في تيلجرام.\nإن حجزت من الموقع، يمكنك البحث برمز الحجز.', [
+    return send(chat, 'لا توجد حجوزات من البوت على حسابك.\n\nحجزت من الموقع؟ اضغط «البحث برمز الحجز» واكتب الرمز ورقم هاتفك، وستظهر لك تذكرتك.', [
       [btn('🔎 البحث برمز الحجز', 'tcode')],
       [btn('↩️ القائمة', 'menu')],
     ]);
@@ -234,7 +273,11 @@ async function doCancel(chat, code) {
 
 async function askTicketCode(chat) {
   sessions.set(chat, { step: 'ticket_code' });
-  return send(chat, 'أرسل رمز الحجز (مثل DR-ABC123):', [[btn('↩️ القائمة', 'menu')]]);
+  return send(
+    chat,
+    '🔎 البحث عن تذكرة\n\nاكتب رمز الحجز الذي ظهر لك في الموقع، مثل:\nDR-ABC123',
+    [[btn('↩️ القائمة', 'menu')]]
+  );
 }
 
 // ---------- تصفح رحلات اليوم ----------
@@ -357,6 +400,11 @@ async function onCallback(q) {
         sessions.set(chat, { step: 'city', cityId: city.id, cityName: city.name });
         return askDate(chat);
       }
+      case 'dp': {
+        const s = sessions.get(chat);
+        if (!s?.openDays) return askDate(chat);
+        return renderDays(chat, Number(val));
+      }
       case 'redate':
         return askDate(chat);
       case 'd':
@@ -370,6 +418,8 @@ async function onCallback(q) {
         s.step = 'name';
         return send(chat, 'اكتب اسمك الكامل:');
       }
+      case 'pax':
+        return passengerList(chat);
       case 'smore': {
         const s = sessions.get(chat);
         if (!s?.trip) return menu(chat, 'انتهت الجلسة، ابدأ من جديد.');

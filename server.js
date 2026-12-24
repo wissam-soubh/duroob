@@ -144,6 +144,11 @@ async function loadBooking(code) {
 // الطلبات القادمة من البوت فقط (بسرّ الـ Webhook) تحمل معرّف تيلجرام
 const isBot = (req) => req.get('x-bot-secret') === webhookSecret();
 
+// سجل الأحداث: حجز وإلغاء. لا يُوقف الخادم إن فشل التسجيل
+async function logEvent(kind, code, detail) {
+  await query('INSERT INTO events (kind, code, detail) VALUES ($1, $2, $3)', [kind, code ?? null, detail ?? null]).catch(() => {});
+}
+
 app.post('/api/bookings', rateLimit('book', 15, 60_000), async (req, res) => {
   const { tripId, cityId, qty, name, phone } = req.body ?? {};
   const tgId = isBot(req) && Number(req.body?.tg_id) ? Number(req.body.tg_id) : null;
@@ -183,6 +188,7 @@ app.post('/api/bookings', rateLimit('book', 15, 60_000), async (req, res) => {
   const made = await loadBooking(code);
   const via = sourceLabel(req);
   notifyOwner(`✅ حجز جديد ${via}\n${bookingSummary(made)}`);
+  await logEvent('booking', code, `${count} مقعد · ${tgId ? 'بوت' : 'موقع'}`);
   res.status(201).json(made);
 });
 
@@ -201,6 +207,16 @@ app.get('/api/bot/my-bookings', async (req, res) => {
   res.json(out.filter(Boolean));
 });
 
+// ركاب الرحلة (للبوت، وللمالك فقط)
+app.get('/api/bot/trip-passengers', async (req, res) => {
+  if (!isBot(req)) return res.sendStatus(403);
+  const rows = await query(
+    "SELECT code, name, phone, qty FROM bookings WHERE trip_id = $1 AND status <> 'cancelled' ORDER BY id",
+    [Number(req.query.trip)]
+  );
+  res.json(rows);
+});
+
 app.post('/api/bookings/cancel', rateLimit('cancel', 15, 60_000), async (req, res) => {
   const b = await loadBooking(req.body?.code ?? '');
   if (!b || !samePhone(b.phone, req.body?.phone)) throw new HttpError(404, 'لم نجد حجزاً بهذه البيانات');
@@ -210,6 +226,7 @@ app.post('/api/bookings/cancel', rateLimit('cancel', 15, 60_000), async (req, re
   await query("UPDATE bookings SET status = 'cancelled' WHERE id = $1", [b.id]);
   const done = await loadBooking(b.code);
   const via = sourceLabel(req);
+  await logEvent('cancel', b.code, via);
   notifyOwner(`❌ إلغاء حجز ${via}\n${bookingSummary(done)}\n\nعادت المقاعد للبيع.`);
   res.json(done);
 });
