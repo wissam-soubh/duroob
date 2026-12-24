@@ -154,8 +154,8 @@ function renderTrips() {
   const sort = $('#sort').value;
   const list = [...state.trips].sort((a, b) =>
     sort === 'price' ? a.price - b.price || a.departs_at.localeCompare(b.departs_at)
-    : sort === 'seats' ? b.seats_left - a.seats_left
-    : a.departs_at.localeCompare(b.departs_at)
+    : sort === 'time' ? a.departs_at.localeCompare(b.departs_at)
+    : a.carrier_name.localeCompare(b.carrier_name, 'ar') || a.departs_at.localeCompare(b.departs_at)
   );
   if (!list.length) {
     $('#trip-list').innerHTML = '<div class="empty">لا توجد رحلات إلى هذه الوجهة في هذا اليوم. جرّب يوماً آخر من الشريط أعلاه، أو راجع مواعيد الشركات في قسم «الشركات الناقلة».</div>';
@@ -175,7 +175,7 @@ function renderTrips() {
           <div class="dests">الوجهات: ${t.cities.map((c) => esc(c.name)).join(' · ')}</div>
         </div>
         <div class="meta">
-          <span class="left ${t.seats_left <= 5 ? 'low' : ''}">${full ? 'مكتملة' : `${num(t.seats_left)} مقعد متاح`}</span>
+          <span class="left">${full ? 'مكتملة' : 'متاحة للحجز'}</span>
         </div>
         <div class="buy">
           <div class="price">${money(t.price)} <small>/ للمقعد</small></div>
@@ -218,7 +218,7 @@ function renderTripDialog() {
           <output id="qty" aria-live="polite">${num(state.qty)}</output>
           <button type="button" class="step" data-step="1" aria-label="زِد عدد المقاعد">+</button>
         </div>
-        <span class="hint">${t.seats_left > 0 ? `المتاح ${num(t.seats_left)} مقعد · حتى ٦ مقاعد في الحجز الواحد` : 'اكتملت هذه الرحلة'}</span>
+        <span class="hint">${t.seats_left > 0 ? 'يمكنك اختيار أي عدد من المقاعد' : 'اكتملت هذه الرحلة'}</span>
       </div>
       <div class="summary">
         <div class="row"><span>عدد المقاعد</span><b id="sum-qty">${num(state.qty)}</b></div>
@@ -236,7 +236,7 @@ function renderTripDialog() {
 
 function updateSummary() {
   const t = state.trip;
-  const max = Math.min(6, t.seats_left);
+  const max = 200; // لا حد عملياً، والخادم يتحقق من المتاح
   state.qty = Math.max(1, Math.min(state.qty, Math.max(max, 1)));
   $('#qty').textContent = num(state.qty);
   $('.step[data-step="-1"]').disabled = state.qty <= 1;
