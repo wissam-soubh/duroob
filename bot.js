@@ -25,6 +25,16 @@ const send = (chat_id, text, keyboard) =>
     ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
   });
 const btn = (text, data) => ({ text, callback_data: data });
+const sendHtml = (chat_id, html, keyboard) =>
+  tg('sendMessage', {
+    chat_id,
+    text: html,
+    parse_mode: 'HTML',
+    ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
+  });
+const esc = (v) => String(v ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+const botHeaders = () => ({ 'x-bot-secret': webhookSecret() });
+const botJson = (body) => ({ method: 'POST', headers: { 'content-type': 'application/json', ...botHeaders() }, body: JSON.stringify(body) });
 const chunk = (a, n) => (a.length ? [a.slice(0, n), ...chunk(a.slice(n), n)] : []);
 
 // الطلبات تصل من 127.0.0.1، فنعطي كل محادثة تيلجرام مفتاحاً خاصاً بها لتحديد المعدل
@@ -160,18 +170,59 @@ async function confirmBooking(chat, from) {
   if (!s || s.step !== 'confirm') return menu(chat, 'انتهت الجلسة، ابدأ من جديد.');
   const b = await api(
     '/api/bookings',
-    json({ tripId: s.trip.id, cityId: s.cityId, qty: s.seats, name: s.name, phone: s.phone })
+    botJson({ tripId: s.trip.id, cityId: s.cityId, qty: s.seats, name: s.name, phone: s.phone, tg_id: chat })
   );
   sessions.delete(chat);
-  await send(
+  await sendHtml(
     chat,
-    `✅ تم الحجز بنجاح\nرمز الحجز: ${b.code}\n${details(s)}\n\nاحتفظ بالرمز، ويمكنك متابعة حجزك من زر «🎫 تذكرتي».`,
+    `✅ <b>تم الحجز بنجاح</b>\nرمز الحجز: <code>${esc(b.code)}</code> (اضغط عليه لنسخه)\n${esc(details(s))}\n\nتجد حجزك دائمًا من زر «🎫 تذكرتي» دون حاجة لأي رمز.`,
     MENU
   );
   // إشعار المالك يُرسل الآن من الخادم (يشمل الحجز من الموقع والبوت)
 }
 
-// ---------- تذكرتي ----------
+// ---------- تذكرتي: حجوزات الزبون تظهر تلقائيًا ----------
+async function myBookings(chat) {
+  return api(`/api/bot/my-bookings?tg=${chat}`, { headers: botHeaders() });
+}
+
+async function showMyTickets(chat) {
+  const list = await myBookings(chat);
+  if (!list.length) {
+    return send(chat, 'لا توجد حجوزات مرتبطة بحسابك في تيلجرام.\nإن حجزت من الموقع، يمكنك البحث برمز الحجز.', [
+      [btn('🔎 البحث برمز الحجز', 'tcode')],
+      [btn('↩️ القائمة', 'menu')],
+    ]);
+  }
+  await send(chat, `لديك ${list.length} حجز${list.length > 1 ? 'اً' : ''}:`);
+  for (const b of list) {
+    const cancelled = b.status === 'cancelled';
+    const html =
+      `🎫 <b>${esc(b.city_name)}</b> · ${esc(b.trip.carrier_name)}\n` +
+      `رمز الحجز: <code>${esc(b.code)}</code>\n` +
+      `التاريخ: ${esc(fmtDay(b.trip.service_date))}\n` +
+      `${esc(timesLines(b.trip))}\n` +
+      `المقاعد: ${b.qty} · الإجمالي: ${esc(money(b.total))}\n` +
+      `الحالة: ${cancelled ? 'ملغى' : 'مؤكد'}`;
+    await sendHtml(chat, html, cancelled ? null : [[btn('❌ إلغاء هذا الحجز', `cx:${b.code}`)]]);
+  }
+  return send(chat, 'اضغط على الرمز لنسخه.', MENU);
+}
+
+async function askCancel(chat, code) {
+  return send(chat, `هل تريد إلغاء الحجز ${code}؟\nلا يمكن التراجع عن الإلغاء.`, [
+    [btn('✅ نعم، ألغِ الحجز', `cy:${code}`)],
+    [btn('↩️ لا، رجوع', 'menu')],
+  ]);
+}
+
+async function doCancel(chat, code) {
+  const b = (await myBookings(chat)).find((x) => x.code === code);
+  if (!b) return menu(chat, 'لم نجد هذا الحجز في حسابك.');
+  await api('/api/bookings/cancel', json({ code, phone: b.phone }));
+  return send(chat, `تم إلغاء الحجز ${code}، وعادت المقاعد للبيع.`, MENU);
+}
+
 async function askTicketCode(chat) {
   sessions.set(chat, { step: 'ticket_code' });
   return send(chat, 'أرسل رمز الحجز (مثل DR-ABC123):', [[btn('↩️ القائمة', 'menu')]]);
@@ -241,7 +292,7 @@ async function onMessage(m) {
       const cancelled = b.status === 'cancelled';
       sessions.set(chat, { step: 'ticket_view', code: b.code, phone: text });
       const st = cancelled ? 'ملغى' : 'مؤكد';
-      const kb = cancelled ? MENU : [[btn('❌ إلغاء هذا الحجز', 'cx')], [btn('↩️ القائمة', 'menu')]];
+      const kb = cancelled ? MENU : [[btn('❌ إلغاء هذا الحجز', `cx:${b.code}`)], [btn('↩️ القائمة', 'menu')]];
       return send(
         chat,
         `🎫 حجزك\nرمز الحجز: ${b.code}\nالوجهة: ${b.city_name}\nالشركة: ${b.trip.carrier_name}\nالتاريخ: ${fmtDay(b.trip.service_date)}\n${timesLines(b.trip)}\nالمقاعد: ${b.qty}\nالإجمالي: ${money(b.total)}\nالحالة: ${st}`,
@@ -274,7 +325,15 @@ async function onCallback(q) {
       case 'bc':
         return browseCity(chat, val);
       case 'ticket':
+        return showMyTickets(chat);
+      case 'tcode':
         return askTicketCode(chat);
+      case 'cx':
+        if (val) return askCancel(chat, val);
+        return menu(chat);
+      case 'cy':
+        if (val) return doCancel(chat, val);
+        return menu(chat);
       case 'c': {
         const cities = await api('/api/cities');
         const city = cities.find((c) => String(c.id) === String(val));

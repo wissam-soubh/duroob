@@ -141,8 +141,12 @@ async function loadBooking(code) {
   return { ...b, trip: (await withCities([trip]))[0] };
 }
 
+// الطلبات القادمة من البوت فقط (بسرّ الـ Webhook) تحمل معرّف تيلجرام
+const isBot = (req) => req.get('x-bot-secret') === webhookSecret();
+
 app.post('/api/bookings', rateLimit('book', 15, 60_000), async (req, res) => {
   const { tripId, cityId, qty, name, phone } = req.body ?? {};
+  const tgId = isBot(req) && Number(req.body?.tg_id) ? Number(req.body.tg_id) : null;
   const cleanName = String(name ?? '').trim();
   if (cleanName.length < 2 || cleanName.length > 60) throw new HttpError(400, 'أدخل اسماً صحيحاً');
   if (normDigits(phone).length < 8 || normDigits(phone).length > 15)
@@ -171,8 +175,8 @@ app.post('/api/bookings', rateLimit('book', 15, 60_000), async (req, res) => {
 
     const c = newCode();
     await t.query(
-      'INSERT INTO bookings (code, trip_id, city_id, name, phone, qty, total) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-      [c, trip.id, Number(cityId), cleanName, normDigits(phone), count, trip.price * count]
+      'INSERT INTO bookings (code, trip_id, city_id, name, phone, qty, total, tg_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+      [c, trip.id, Number(cityId), cleanName, normDigits(phone), count, trip.price * count, tgId]
     );
     return c;
   });
@@ -186,6 +190,15 @@ app.post('/api/bookings/lookup', rateLimit('lookup', 30, 60_000), async (req, re
   const b = await loadBooking(req.body?.code ?? '');
   if (!b || !samePhone(b.phone, req.body?.phone)) throw new HttpError(404, 'لم نجد حجزاً بهذه البيانات');
   res.json(b);
+});
+
+// حجوزات الزبون المرتبطة بحسابه في تيلجرام (للبوت فقط)
+app.get('/api/bot/my-bookings', async (req, res) => {
+  if (!isBot(req)) return res.sendStatus(403);
+  const rows = await query('SELECT code FROM bookings WHERE tg_id = $1 ORDER BY id DESC LIMIT 10', [Number(req.query.tg)]);
+  const out = [];
+  for (const r of rows) out.push(await loadBooking(r.code));
+  res.json(out.filter(Boolean));
 });
 
 app.post('/api/bookings/cancel', rateLimit('cancel', 15, 60_000), async (req, res) => {
