@@ -124,12 +124,21 @@ async function askDate(chat) {
   if (!s?.cityId) return menu(chat, 'انتهت الجلسة، ابدأ من جديد.');
   s.step = 'date';
   const t = today();
-  const rows = [0, 1, 2].map((n) => {
-    const d = addDays(t, n);
-    const label = (n === 0 ? 'اليوم: ' : n === 1 ? 'غداً: ' : '') + fmtDay(d);
+  const tomorrow = addDays(t, 1);
+  const days = Array.from({ length: 14 }, (_, n) => addDays(t, n));
+  // نعرض فقط الأيام التي فيها رحلات متاحة (الرحلات الاستثنائية تظهر تلقائياً)
+  const counts = await Promise.all(
+    days.map(async (d) => (await api(`/api/trips?to=${s.cityId}&date=${d}`)).filter((x) => x.seats_left > 0).length)
+  );
+  const open = days.filter((_, i) => counts[i] > 0);
+  if (!open.length) {
+    return send(chat, `لا توجد رحلات متاحة إلى ${s.cityName} خلال الأيام القادمة.`, [[btn('↩️ القائمة', 'menu')]]);
+  }
+  const rows = open.map((d) => {
+    const label = d === t ? `اليوم: ${fmtDay(d)}` : d === tomorrow ? `غداً: ${fmtDay(d)}` : fmtDay(d);
     return [btn(label, `d:${d}`)];
   });
-  return send(chat, `المدينة: ${s.cityName}\nاختر تاريخ السفر:`, [...rows, [btn('↩️ القائمة', 'menu')]]);
+  return send(chat, `المدينة: ${s.cityName}\nاختر يوم السفر:`, [...rows, [btn('↩️ القائمة', 'menu')]]);
 }
 
 async function showTrips(chat, date) {
@@ -146,7 +155,7 @@ async function showTrips(chat, date) {
   s.date = date;
   s.trips = open;
   s.step = 'trip';
-  const rows = open.map((t) => [btn(`${hhmm(t.departs_at)} · ${t.carrier_name} · متاح ${t.seats_left}`, `t:${t.id}`)]);
+  const rows = open.map((t) => [btn(`${hhmm(t.departs_at)} · ${t.carrier_name}`, `t:${t.id}`)]);
   return send(chat, `رحلات ${fmtDay(date)} إلى ${s.cityName}:\nاختر الرحلة:`, [...rows, [btn('↩️ القائمة', 'menu')]]);
 }
 
@@ -156,12 +165,12 @@ async function pickTrip(chat, id) {
   if (!trip) return menu(chat, 'هذه الرحلة لم تعد متاحة. ابدأ الحجز من جديد.');
   s.trip = trip;
   s.step = 'seats';
-  const max = Math.min(6, trip.seats_left);
+  const max = 6; // لا نكشف عدد المقاعد المتبقية، والخادم يرفض الزيادة عن المتاح
   const nums = Array.from({ length: max }, (_, i) => btn(String(i + 1), `s:${i + 1}`));
   return send(
     chat,
     `الرحلة: ${trip.carrier_name}\n${timesLines(trip)}\nسعر المقعد: ${money(trip.price)}\n\nكم مقعداً تحتاج؟`,
-    [...chunk(nums, 3), [btn('↩️ القائمة', 'menu')]]
+    [...chunk(nums, 3), [btn('7 مقاعد أو أكثر', 'smore')], [btn('↩️ القائمة', 'menu')]]
   );
 }
 
@@ -244,7 +253,7 @@ async function browseCity(chat, id) {
   const open = trips.filter((t) => t.seats_left > 0);
   const text = open.length
     ? `رحلات اليوم إلى ${city?.name ?? ''}:\n` +
-      open.slice(0, 15).map((t) => `• ${t.carrier_name}: تواجد ${hhmm(t.checkin_at)} · انطلاق ${hhmm(t.departs_at)} · متاح ${t.seats_left}`).join('\n')
+      open.slice(0, 15).map((t) => `• ${t.carrier_name}: تواجد ${hhmm(t.checkin_at)} · انطلاق ${hhmm(t.departs_at)} `).join('\n')
     : `لا توجد رحلات متاحة اليوم إلى ${city?.name ?? ''}.`;
   return send(chat, text, [[btn('📝 احجز رحلة', 'book')], [btn('↩️ القائمة', 'menu')]]);
 }
@@ -266,6 +275,13 @@ async function onMessage(m) {
   const s = sessions.get(chat);
   try {
     if (!s) return menu(chat, 'اختر من الأزرار أدناه.');
+    if (s.step === 'seats_text') {
+      const n = Number(text);
+      if (!Number.isInteger(n) || n < 1 || n > 200) return send(chat, 'اكتب عدداً صحيحاً من 1 إلى 200:');
+      s.seats = n;
+      s.step = 'name';
+      return send(chat, 'اكتب اسمك الكامل:');
+    }
     if (s.step === 'name') {
       if (text.length < 2 || text.length > 60) return send(chat, 'اكتب اسمك الكامل (بين حرفين و60 حرفاً).');
       s.name = text;
@@ -353,6 +369,12 @@ async function onCallback(q) {
         s.seats = Number(val);
         s.step = 'name';
         return send(chat, 'اكتب اسمك الكامل:');
+      }
+      case 'smore': {
+        const s = sessions.get(chat);
+        if (!s?.trip) return menu(chat, 'انتهت الجلسة، ابدأ من جديد.');
+        s.step = 'seats_text';
+        return send(chat, 'اكتب عدد المقاعد التي تريدها:');
       }
       case 'ok':
         return confirmBooking(chat, q.from);

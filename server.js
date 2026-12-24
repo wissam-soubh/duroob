@@ -152,7 +152,7 @@ app.post('/api/bookings', rateLimit('book', 15, 60_000), async (req, res) => {
   if (normDigits(phone).length < 8 || normDigits(phone).length > 15)
     throw new HttpError(400, 'رقم الهاتف غير صحيح');
   const count = Number(qty);
-  if (!Number.isInteger(count) || count < 1 || count > 6) throw new HttpError(400, 'عدد المقاعد من ١ إلى ٦');
+  if (!Number.isInteger(count) || count < 1 || count > 200) throw new HttpError(400, 'عدد المقاعد غير صالح');
   if (!Number.isInteger(Number(tripId)) || !Number.isInteger(Number(cityId))) throw new HttpError(400, 'بيانات غير صالحة');
 
   const code = await tx(async (t) => {
@@ -171,7 +171,7 @@ app.post('/api/bookings', rateLimit('book', 15, 60_000), async (req, res) => {
     );
     const left = trip.seats_total - booked;
     if (count > left)
-      throw new HttpError(409, left > 0 ? `المتبقي في هذه الرحلة ${left} مقعد فقط. قلّل العدد وأعد المحاولة.` : 'اكتملت هذه الرحلة.');
+      throw new HttpError(409, left > 0 ? 'عدد المقاعد المطلوب غير متاح في هذه الرحلة. جرّب عدداً أقل.' : 'اكتملت هذه الرحلة.');
 
     const c = newCode();
     await t.query(
